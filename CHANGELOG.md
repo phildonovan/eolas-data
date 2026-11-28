@@ -3,6 +3,13 @@
 All notable changes to `eolas-data` are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 1.14.2
+
+### Changed
+
+- Author is now Phil Donovan <phil@eolas.nz>.
+- Dropped the `australia` keyword from the PyPI listing.
+
 ## 1.14.1
 
 ### Added
