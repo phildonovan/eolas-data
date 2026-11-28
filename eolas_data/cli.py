@@ -35,7 +35,7 @@ from .client import (
     _KEYRING_USERNAME,
     _keyring_get,
 )
-from .library import library_clear, library_set, library_status
+from .library import _write_private_file, library_clear, library_set, library_status
 from .exceptions import (
     APIError,
     AuthenticationError,
@@ -65,8 +65,8 @@ EXIT_USAGE = 64  # convention from sysexits.h
 app = typer.Typer(
     name="eolas",
     help=(
-        "CLI for the eolas.nz statistical data API. Browse and fetch 1,400+ "
-        "official NZ statistical & geospatial datasets, plus OECD data for "
+        "CLI for the eolas.nz data API. Browse and fetch 1,400+ "
+        "official NZ data & geospatial datasets, plus OECD data for "
         "international comparisons. Pipes cleanly into jq, csvkit, etc."
     ),
     no_args_is_help=True,
@@ -1013,8 +1013,7 @@ def auth_set_key(
 ) -> None:
     """Save your API key to ~/.eolas/config.json."""
     CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps({"api_key": api_key}, indent=2) + "\n")
-    CONFIG_FILE.chmod(0o600)
+    _write_private_file(CONFIG_FILE, json.dumps({"api_key": api_key}, indent=2) + "\n")
     typer.echo(f"saved {CONFIG_FILE}")
     _show_plan_notice(api_key)
 

@@ -304,6 +304,25 @@ def _read_library_dir_from_config() -> str:
     return ""
 
 
+def _write_private_file(path, text: str) -> None:
+    """Write *text* to *path* so the file is never readable by others.
+
+    The file is created with mode 0600 (``os.open``), so there is no window where
+    it exists with the default umask. If it already existed with wider
+    permissions, ``os.fchmod`` tightens it before any key is written.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, "fchmod"):  # not on Windows
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fd = -1  # fdopen now owns the descriptor
+            fh.write(text)
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def _write_config_key(key: str, value: str) -> None:
     """Write (or update) a single key in ``~/.eolas/config.json``."""
     _CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -314,8 +333,7 @@ def _write_config_key(key: str, value: str) -> None:
     except Exception:
         data = {}
     data[key] = value
-    _CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
-    _CONFIG_FILE.chmod(0o600)
+    _write_private_file(_CONFIG_FILE, json.dumps(data, indent=2) + "\n")
 
 
 def _remove_config_key(key: str) -> None:
@@ -325,8 +343,7 @@ def _remove_config_key(key: str) -> None:
             return
         data = json.loads(_CONFIG_FILE.read_text())
         data.pop(key, None)
-        _CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
-        _CONFIG_FILE.chmod(0o600)
+        _write_private_file(_CONFIG_FILE, json.dumps(data, indent=2) + "\n")
     except Exception:
         pass
 
