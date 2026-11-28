@@ -3,6 +3,45 @@
 All notable changes to `eolas-data` are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 1.14.1
+
+### Added
+
+- **Automatic retries.** Read-only requests (GET/HEAD) that get HTTP 429, 500,
+  502, 503 or 504 are retried up to 3 times with exponential backoff and jitter.
+  `Retry-After` is honoured, as seconds or as an HTTP date. A wait longer than 30
+  seconds is not waited out: the error is raised straight away. Plan refusals
+  (`trial_soft_cap`, `trial_expired`, `bulk_not_in_plan`) are never retried, and
+  nothing that changes data is retried. Use `Client(max_retries=0)` to turn it off.
+- **`py.typed`** marker, so type checkers use the package's type hints and
+  dataset-name `Literal`s.
+- **`python -m eolas_data._regen_names --check`** exits non-zero when the
+  dataset-name snapshot is out of date. It runs in the pre-release gate, the
+  publish workflow and `scripts/preflight.sh`, so a release can no longer ship a
+  stale snapshot. Both modes now print the names added and removed.
+
+### Changed
+
+- **Dataset-name snapshot refreshed** (2026-11-28, 1,539 datasets). 9 names added
+  (`acc_sports_injury_data`, `acc_treatment_and_rehabilitation_service_costs`,
+  `ecan_tsunami_blue_zones`, `nz_addresses_changes`, `nz_building_outlines_changes`,
+  `nz_geographic_areas_table_2025`, `nz_geographic_areas_table_2026`,
+  `nz_meshblock_higher_geographies_2026`, `nz_property_titles_changes`) and 7
+  retired names removed (`gas_monthly_stats`, `geonet_quakes_recent`,
+  `geonet_strong_motion_sensors`, `geonet_volcanic_alert_levels`,
+  `jobs_online_monthly`, `oil_monthly_stats`, `rental_bonds_by_tla`).
+- The `dev` extra now includes `keyring`, so `pip install -e ".[dev]"` runs the
+  test suite.
+- Package description, keywords and CLI/MCP help say "data API" (not "statistical
+  data API"), and no longer say "Australia on roadmap".
+
+### Fixed
+
+- **API key file is private from the moment it exists.** `eolas auth set-key` (and
+  the config-file writes for `library_dir`) now create `~/.eolas/config.json` with
+  mode 0600 instead of writing it and then running `chmod`, and tighten a file
+  that already existed with wider permissions.
+
 ## 1.14.0
 
 ### Added

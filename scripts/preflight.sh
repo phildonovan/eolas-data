@@ -18,6 +18,10 @@ cd "$(dirname "$0")/.."
 
 fail() { echo "❌ PREFLIGHT FAILED: $*" >&2; exit 1; }
 
+echo "==> 0/4  dataset-name snapshot is current (live catalogue, no key needed)"
+pip install -q -e ".[dev]" || fail "pip install -e .[dev] failed"
+python -m eolas_data._regen_names --check || fail "dataset-name snapshot is stale - run: python -m eolas_data._regen_names, commit, then release"
+
 echo "==> 1/4  install dev deps"
 pip install -q -e ".[dev]" || fail "pip install -e .[dev] failed"
 

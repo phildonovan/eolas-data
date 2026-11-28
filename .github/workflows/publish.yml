@@ -98,6 +98,9 @@ jobs:
       - name: Client contract matrix
         run: python scripts/check_client_contract.py
 
+      - name: Dataset-name snapshot is current (release gate)
+        run: python -m eolas_data._regen_names --check
+
       - name: pytest
         run: pytest -q -m "not integration"
 

@@ -25,6 +25,9 @@ jobs:
           pip install "$WHL"
           pip install pytest responses geopandas shapely pandas pyarrow typer rich keyring
 
+      - name: Dataset-name snapshot is current (release gate)
+        run: python -m eolas_data._regen_names --check
+
       - name: Unit tests (installed package)
         run: pytest -q -m "not integration"
 

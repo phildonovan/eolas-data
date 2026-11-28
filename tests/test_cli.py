@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
+import stat
 from pathlib import Path
 
 import pytest
@@ -662,3 +664,40 @@ def test_download_unknown_freshness_exits_usage():
     result = runner.invoke(app, ["download", "nz_cpi",
                                  "--freshness", "yesterday", "--api-key", "k"])
     assert result.exit_code == cli_module.EXIT_USAGE
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_set_key_file_is_created_private_without_a_later_chmod(monkeypatch):
+    """The key file is created 0600 by os.open, not widened then chmod'ed (L-P1)."""
+    opened = []
+    real_open = os.open
+
+    def spy_open(path, flags, mode=0o777, *a, **kw):
+        opened.append((str(path), mode))
+        return real_open(path, flags, mode, *a, **kw)
+
+    def no_chmod(self, *a, **kw):  # a path-based chmod after the write is the old bug
+        raise AssertionError("Path.chmod must not be used for the key file")
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(pathlib.Path, "chmod", no_chmod)
+    old_umask = os.umask(0)  # worst case: a permissive umask
+    try:
+        result = runner.invoke(app, ["auth", "set-key", "--key", "secrettoken123"])
+    finally:
+        os.umask(old_umask)
+    assert result.exit_code == 0
+    cfg = cli_module.CONFIG_FILE
+    assert (str(cfg), 0o600) in opened
+    assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_set_key_tightens_a_pre_existing_wide_file():
+    cfg = cli_module.CONFIG_FILE
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text("{}")
+    cfg.chmod(0o644)
+    result = runner.invoke(app, ["auth", "set-key", "--key", "secrettoken123"])
+    assert result.exit_code == 0
+    assert stat.S_IMODE(cfg.stat().st_mode) == 0o600

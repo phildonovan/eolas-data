@@ -6,7 +6,10 @@ import json
 import logging
 import os
 import pathlib
+import random
 import sys
+import time
+from email.utils import parsedate_to_datetime
 from dataclasses import dataclass
 from typing import Literal, Optional, Union
 
@@ -58,29 +61,91 @@ BASE_URL = _default_base_url()
 _DEFAULT_TIMEOUT = (10, 300)
 
 
+# Bounded automatic retry for transient failures (M-P1). Only idempotent
+# methods are retried, and only for these statuses. A 429 that carries one of
+# our plan-error codes (trial_soft_cap etc.) is a refusal, not congestion, so it
+# is never retried. Waits are capped so a huge Retry-After fails fast instead of
+# hanging the caller.
+_DEFAULT_MAX_RETRIES = 3
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_RETRY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_BACKOFF_BASE = 0.5  # seconds; doubles each attempt, with jitter
+_BACKOFF_MAX = 30.0  # longest single wait, and the longest Retry-After honoured
+
+# Indirection so tests can run without really sleeping.
+_sleep = time.sleep
+
+
+def _parse_retry_after(value: Optional[str]) -> Optional[float]:
+    """Seconds to wait from a ``Retry-After`` header (delta-seconds or HTTP-date).
+
+    Returns ``None`` when the header is absent or unparseable.
+    """
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return max(0.0, (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+
+
 class _TimeoutSession(requests.Session):
     """A ``requests.Session`` that applies a default timeout to every request.
 
     Single seam so ``get``/``head``/``post`` — and any future call site — carry
     a timeout without threading it through each call. A per-call ``timeout=``
     still wins via ``setdefault``.
+
+    It also retries transient HTTP failures (429 and 500/502/503/504) for
+    idempotent methods only (GET/HEAD/OPTIONS): up to ``max_retries`` extra
+    attempts with exponential backoff and jitter, honouring ``Retry-After``.
     """
 
-    def __init__(self, timeout):
+    def __init__(self, timeout, max_retries: int = _DEFAULT_MAX_RETRIES):
         super().__init__()
         self._default_timeout = timeout
+        self._max_retries = max(0, int(max_retries))
 
-    def request(self, *args, **kwargs):  # type: ignore[override]
+    def _retry_delay(self, resp, attempt: int) -> Optional[float]:
+        """Seconds to wait before retrying *resp*, or ``None`` to give up."""
+        if resp.status_code == 429 and (resp.headers.get("X-Eolas-Error-Code") or "").strip() in _PLAN_ERROR_CODES:
+            return None  # plan refusal, not congestion
+        wait = _parse_retry_after(resp.headers.get("Retry-After"))
+        if wait is not None:
+            return wait if wait <= _BACKOFF_MAX else None
+        ceiling = min(_BACKOFF_MAX, _BACKOFF_BASE * (2**attempt))
+        return random.uniform(ceiling / 2, ceiling)
+
+    def request(self, method, *args, **kwargs):  # type: ignore[override]
         kwargs.setdefault("timeout", self._default_timeout)
-        try:
-            return super().request(*args, **kwargs)
-        except requests.RequestException as exc:
-            # Transport-level failure (connection refused, DNS, timeout, reset):
-            # turn the raw urllib3/requests traceback into a typed EolasError so
-            # callers (and the CLI's EolasError handler) get a clean message
-            # instead of a stack dump (EH-2). HTTP status errors don't come
-            # through here — the client inspects resp.status_code directly.
-            raise EolasError(f"Network error talking to api.eolas.nz: {exc}") from exc
+        retryable = str(method).upper() in _RETRY_METHODS
+        attempt = 0
+        while True:
+            try:
+                resp = super().request(method, *args, **kwargs)
+            except requests.RequestException as exc:
+                # Transport-level failure (connection refused, DNS, timeout, reset):
+                # turn the raw urllib3/requests traceback into a typed EolasError so
+                # callers (and the CLI's EolasError handler) get a clean message
+                # instead of a stack dump (EH-2). HTTP status errors don't come
+                # through here — the client inspects resp.status_code directly.
+                raise EolasError(f"Network error talking to api.eolas.nz: {exc}") from exc
+            if not (retryable and resp.status_code in _RETRY_STATUSES and attempt < self._max_retries):
+                return resp
+            delay = self._retry_delay(resp, attempt)
+            if delay is None:
+                return resp
+            resp.close()
+            _sleep(delay)
+            attempt += 1
 
 
 # Geometry columns excluded when a caller passes geometry=False. `geometry_wkt`
@@ -237,7 +302,7 @@ def _to_geodataframe(df: "pd.DataFrame", force: bool = False):
 
 
 class Client:
-    """Client for the eolas.nz statistical data API.
+    """Client for the eolas.nz data API.
 
     Args:
         api_key:  Your API key. Falls back, in order, to the ``EOLAS_API_KEY``
@@ -247,6 +312,11 @@ class Client:
                   or ``EOLAS_BASE_URL`` if that was set before import.
         cache:    Cache responses in memory for the lifetime of the client.
                   Useful in notebooks to avoid re-fetching on re-runs.
+        max_retries: Extra attempts for transient failures (HTTP 429, 500, 502,
+                  503, 504) on read-only requests, with exponential backoff and
+                  jitter, honouring ``Retry-After``. Default 3; ``0`` turns
+                  retries off. Plan refusals (e.g. ``trial_soft_cap``) are
+                  never retried.
 
     Examples::
 
@@ -271,6 +341,7 @@ class Client:
         base_url: str = BASE_URL,
         cache: bool = False,
         timeout: tuple[float, float] | float = _DEFAULT_TIMEOUT,
+        max_retries: int = _DEFAULT_MAX_RETRIES,
     ):
         # Precedence: explicit arg → EOLAS_API_KEY env var → OS keyring →
         # ~/.eolas/config.json → "". The config-file step mirrors the CLI's
@@ -285,7 +356,7 @@ class Client:
         self._base = base_url.rstrip("/")
         self._cache: dict | None = {} if cache else None
         self._timeout = timeout
-        self._session = _TimeoutSession(timeout)
+        self._session = _TimeoutSession(timeout, max_retries)
         # Explicit User-Agent: good API-client hygiene, and insulation against
         # the Cloudflare edge tightening bot rules (raw default UAs can be
         # 403'd by managed rulesets — a custom UA is always allowed).

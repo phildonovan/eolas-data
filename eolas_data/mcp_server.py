@@ -31,7 +31,7 @@ _MCP_SEARCH_CAP = 50
 mcp = FastMCP(
     "eolas",
     instructions=(
-        "Tools for the eolas.nz statistical & geospatial data API (NZ + OECD). "
+        "Tools for the eolas.nz data & geospatial API (NZ + OECD). "
         "Use eolas_search then eolas_info before fetching unknown dataset names. "
         "For whole datasets prefer eolas_sync (keeps a local file current) or "
         "eolas_download (one-shot bulk file). Use eolas_get only for small slices."
