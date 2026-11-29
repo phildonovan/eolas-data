@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "eolas-data"
-version = "1.14.2"
+version = "1.15.0"
 description = "Python client for the eolas.nz data API (NZ and OECD data)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -48,6 +48,7 @@ geo = ["geopandas>=0.14", "shapely>=2.0"]
 cli = ["typer>=0.12", "rich>=13"]
 secure = ["keyring>=23.0"]
 mcp = ["mcp>=1.0,<2"]
+postgres = ["psycopg[binary]>=3.1"]
 
 [project.scripts]
 eolas = "eolas_data.cli:app"

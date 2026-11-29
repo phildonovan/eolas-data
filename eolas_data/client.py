@@ -2637,6 +2637,28 @@ class Client:
             df = df.head(limit)
         return df
 
+    def _try_official_get(self, name, *, start=None, end=None, limit=None, engine="pandas"):
+        """If EOLAS_STORE=postgres, read an allowlisted table from the official store.
+
+        Missing URI fails clearly and does not fall back to the file library.
+        sync_bulk and get_local are not Enterprise-gated.
+        """
+        from eolas_data.official_reader.config import resolve_store
+        from eolas_data.official_reader.exceptions import StoreConfigError
+
+        try:
+            kind, uri = resolve_store()
+        except StoreConfigError:
+            raise
+        if kind != "postgres":
+            return None
+        from eolas_data.official_reader.store import open_store
+
+        store = open_store(store=kind, uri=uri)
+        if store is None:
+            return None
+        return store.read(None, str(name), start=start, end=end, limit=limit)
+
     def get(
         self,
         name: Union[str, "DatasetName"],
@@ -2752,6 +2774,12 @@ class Client:
             )
         if envelope and (format != "json" or as_arrow):
             raise ValueError("envelope=True requires format='json' and as_arrow=False.")
+
+        official = self._try_official_get(
+            name, start=start, end=end, limit=limit, engine=engine
+        )
+        if official is not None:
+            return official
 
         from .meta import resolve_date_bounds
         from .rows import apply_row_limit, resolve_fetch_limit, sort_by_date
