@@ -29,3 +29,14 @@ def resolve_store(*, store: str | None = None, uri: str | None = None) -> tuple[
             "The official reader will not fall back to ~/.cache/eolas."
         )
     return kind, conn
+
+
+def resolve_schema(*, schema: str | None = None) -> str:
+    cfg = _read_config()
+    value = (
+        schema
+        or os.environ.get("EOLAS_OFFICIAL_SCHEMA")
+        or cfg.get("official_schema")
+        or "public"
+    )
+    return str(value).strip() or "public"

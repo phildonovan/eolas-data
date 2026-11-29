@@ -229,3 +229,71 @@ class EntitlementCache:
         data = self._load()
         data.pop(cache_key(api_key, org_id), None)
         self._save(data)
+
+
+
+def require_official_read(*, api_key: str | None = None, fetch_me=None, cache=None, wall_now=None) -> dict[str, Any]:
+    """Return the official-read context, or raise EntitlementError.
+
+    Fail closed when /v1/me is unreachable and no still-valid cache exists.
+    fetch_me, if given, should return a /v1/me JSON body or raise.
+    """
+    entry = None
+    if cache is not None and api_key:
+        # Cache is keyed with org_id; try a bare lookup only if the caller
+        # already stored an entry under org_id None or we have a fetched body.
+        entry = cache.get(api_key, None)
+    body = None
+    if fetch_me is not None:
+        try:
+            body = fetch_me()
+        except EntitlementError:
+            raise
+        except Exception as exc:
+            if entry and entitlement_ok(entry, wall_now=wall_now):
+                return _context_from_entry(entry)
+            raise EntitlementError(
+                "official reader requires a reachable /v1/me check or a still-valid cache."
+            ) from exc
+    if body is None:
+        if entry and entitlement_ok(entry, wall_now=wall_now):
+            return _context_from_entry(entry)
+        raise EntitlementError(
+            "official reader requires a reachable /v1/me check or a still-valid cache."
+        )
+    plan = body.get("plan")
+    org_id = body.get("org_id")
+    status = body.get("subscription_status")
+    if not org_id:
+        raise EntitlementError("official reader requires an organisation-bound Enterprise key.")
+    if plan != "enterprise":
+        raise EntitlementError("official reader is Enterprise only.")
+    if status == "inactive":
+        raise EntitlementError("subscription is inactive.")
+    if status not in {"active", "past_due"}:
+        raise EntitlementError("subscription_status is not entitling.")
+    allowlist = body.get("allowlist") or body.get("official_reader_allowlist") or set()
+    if isinstance(allowlist, dict):
+        allowlist = set(allowlist)
+    elif isinstance(allowlist, list):
+        allowlist = set(allowlist)
+    return {
+        "org_id": str(org_id),
+        "plan": plan,
+        "subscription_status": status,
+        "allowlist": allowlist,
+        "me": body,
+    }
+
+
+def _context_from_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    allowlist = entry.get("allowlist") or set()
+    if isinstance(allowlist, list):
+        allowlist = set(allowlist)
+    return {
+        "org_id": entry.get("org_id"),
+        "plan": entry.get("plan"),
+        "subscription_status": entry.get("subscription_status"),
+        "allowlist": allowlist,
+        "me": entry,
+    }

@@ -18,6 +18,13 @@ All notable changes to `eolas-data` are recorded here. This project follows
 - Entitlement cache for official reads: a live org-bound Enterprise key, a
   4-hour cache, and fail-closed behaviour on clock rollback, reboot, or a
   boot-time clock that becomes unavailable mid-window.
+- Live Postgres write and read path: snapshot replace via COPY, catalog
+  writes (manifest and attributions, including the stored NOTICE), SQL
+  pushdown of `start` / `end` / `limit` on `get()`, no 10,000-row or
+  50,000-row live cap on a customer's own snapshot, and a `/changes` writer
+  that uses plain INSERT on staging, `ON CONFLICT DO NOTHING` on refresh,
+  and `pg_advisory_xact_lock` keyed on schema and table. `get()` resolves
+  physical names through the manifest.
 
 `sync_bulk` and `get_local` are unchanged and are not Enterprise-gated.
 

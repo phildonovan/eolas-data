@@ -408,6 +408,23 @@ class Client:
         self._raise_for_status(resp)
         return resp.json()
 
+    def _official_allowlist_ids(self) -> set[str]:
+        """Dataset ids from GET /v1/official-reader/allowlist (cached allowlist on the server)."""
+        resp = self._session.get(f"{self._base}/v1/official-reader/allowlist")
+        self._raise_for_status(resp)
+        payload = resp.json()
+        datasets = payload.get("datasets", payload if isinstance(payload, list) else [])
+        ids: set[str] = set()
+        for row in datasets:
+            table = row.get("table")
+            ns = row.get("namespace")
+            if table:
+                ids.add(table)
+            if ns and table:
+                ids.add(f"{ns}.{table}")
+        return ids
+
+
     def __repr__(self) -> str:
         masked = self._key[:8] + "..." if len(self._key) > 8 else self._key
         cache = " cache=on" if self._cache is not None else ""
@@ -2652,12 +2669,25 @@ class Client:
             raise
         if kind != "postgres":
             return None
+        from eolas_data.official_reader.entitlement import require_official_read
         from eolas_data.official_reader.store import open_store
 
+        ctx = require_official_read(api_key=self._key, fetch_me=self.me)
         store = open_store(store=kind, uri=uri)
         if store is None:
             return None
-        return store.read(None, str(name), start=start, end=end, limit=limit)
+        allowlist = ctx.get("allowlist") or None
+        if not allowlist:
+            allowlist = self._official_allowlist_ids()
+        return store.read(
+            None,
+            str(name),
+            start=start,
+            end=end,
+            limit=limit,
+            org_id=ctx.get("org_id"),
+            allowlist=allowlist or None,
+        )
 
     def get(
         self,

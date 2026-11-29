@@ -61,3 +61,54 @@ def physical_or_fail_reserved(namespace: str, table: str) -> str:
     name = table_physical_name(namespace, table)
     assert_not_reserved(name)
     return name
+
+
+
+def load_snapshot(
+    store,
+    *,
+    namespace: str,
+    table: str,
+    parquet_path,
+    allowlist_row: dict | None,
+    org_id: str,
+    snapshot_id: str | None = None,
+    source_url: str | None = None,
+    last_refreshed_at: str | None = None,
+    current_state_filter: str | None = None,
+) -> None:
+    """Load an allowlisted snapshot into Postgres (snapshot replace, COPY)."""
+    import pyarrow.parquet as pq
+
+    if not allowlist_row:
+        raise LoadError(f"{namespace}.{table} is not on the official-reader allowlist")
+    licence = (allowlist_row.get("licence") or "").strip()
+    attribution = (allowlist_row.get("attribution") or "").strip()
+    if not licence and not attribution:
+        raise LoadError(f"{namespace}.{table} has no credit row")
+
+    physical = physical_or_fail_reserved(namespace, table)
+    arrow = pq.read_table(parquet_path)
+    names = list(arrow.column_names)
+    types = [str(arrow.schema.field(n).type) for n in names]
+    nd = is_nd_licence(licence)
+    if nd:
+        check_nd_schema(namespace, table, names, types)
+        column_map = [(n, n) for n in names]
+    else:
+        column_map = [(n, column_physical_name(namespace, table, n)) for n in names]
+
+    store.load_parquet(
+        namespace=namespace,
+        table=table,
+        parquet_path=parquet_path,
+        allowlist_row=allowlist_row,
+        org_id=org_id,
+        snapshot_id=snapshot_id,
+        source_url=source_url,
+        last_refreshed_at=last_refreshed_at,
+        current_state_filter=current_state_filter,
+        nd=nd,
+        physical=physical,
+        column_map=column_map,
+    )
