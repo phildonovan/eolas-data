@@ -3,6 +3,32 @@
 All notable changes to `eolas-data` are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 1.15.0
+
+### Added
+
+- Official Enterprise reader: a Postgres store behind `get()`, selected with
+  `EOLAS_STORE=postgres` and `EOLAS_POSTGRES_URI` (or `postgres_uri` in
+  `~/.eolas/config.json`). If the store is postgres and the URI is missing, the
+  client fails clearly and does not fall back to the file library. The driver
+  is an optional extra: `pip install eolas-data[postgres]`.
+- Allowlist credits, a copy-exact path for CC BY-ND tables, deterministic
+  identifier mapping for names over 63 bytes, and a `/changes` feed loader
+  (page size 50000) for the three LINZ change feeds.
+- Entitlement cache for official reads: a live org-bound Enterprise key, a
+  4-hour cache, and fail-closed behaviour on clock rollback, reboot, or a
+  boot-time clock that becomes unavailable mid-window.
+- Live Postgres write and read path: snapshot replace via COPY, catalog
+  writes (manifest and attributions, including the stored NOTICE), SQL
+  pushdown of `start` / `end` / `limit` on `get()`, no 10,000-row or
+  50,000-row live cap on a customer's own snapshot, and a `/changes` writer
+  that uses plain INSERT on staging, `ON CONFLICT DO NOTHING` on refresh,
+  and `pg_advisory_xact_lock` keyed on schema and table. `get()` resolves
+  physical names through the manifest.
+
+`sync_bulk` and `get_local` are unchanged and are not Enterprise-gated.
+
+
 ## 1.14.2
 
 ### Changed
