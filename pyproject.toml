@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "eolas-data"
-version = "1.15.0"
+version = "1.15.1"
 description = "Python client for the eolas.nz data API (NZ and OECD data)"
 readme = "README.md"
 license = { text = "MIT" }

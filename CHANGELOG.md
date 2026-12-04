@@ -3,6 +3,21 @@
 All notable changes to `eolas-data` are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 1.15.1
+
+### Security
+
+- The client no longer sends your `X-API-Key` header when a request is
+  redirected to a different host, or from https to http on the same host.
+  `requests` only strips `Authorization` on redirects, so before this fix a
+  custom header would have followed a redirect anywhere. The guard sits on the
+  client's session, so it covers every request: JSON calls, `HEAD` snapshot
+  checks, and streamed bulk downloads. A redirect on the same host over https,
+  such as the canonical bulk redirect, still carries the key. Once the key is
+  dropped in a redirect chain it stays off for the rest of that chain. No eolas
+  endpoint redirects off `api.eolas.nz` today, so this is a hardening fix
+  rather than a response to a leak.
+
 ## 1.15.0
 
 ### Added

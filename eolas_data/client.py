@@ -10,6 +10,7 @@ import random
 import sys
 import time
 from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from typing import Literal, Optional, Union
 
@@ -97,6 +98,41 @@ def _parse_retry_after(value: Optional[str]) -> Optional[float]:
     return max(0.0, (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
 
 
+# The header that carries the caller's API key. Kept in one place so the
+# redirect guard below and the session setup can't drift apart.
+_API_KEY_HEADER = "X-API-Key"
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _should_strip_api_key(old_url: str, new_url: str) -> bool:
+    """True when a redirect from *old_url* to *new_url* must not carry the API key.
+
+    ``requests`` only strips ``Authorization`` on a cross-host redirect, so a
+    custom header such as ``X-API-Key`` would otherwise follow a redirect to any
+    host. The key is kept only when the redirect stays on the same host and
+    either keeps the same scheme and port, or upgrades http to https on the
+    default ports. Everything else strips it, including an https-to-http
+    downgrade on the same host and a port change.
+    """
+    old = urlsplit(old_url)
+    new = urlsplit(new_url)
+    if (old.hostname or "").lower() != (new.hostname or "").lower():
+        return True
+    old_scheme = (old.scheme or "").lower()
+    new_scheme = (new.scheme or "").lower()
+    try:
+        old_port = old.port or _DEFAULT_PORTS.get(old_scheme)
+        new_port = new.port or _DEFAULT_PORTS.get(new_scheme)
+    except ValueError:  # malformed port: fail closed
+        return True
+    if old_scheme == new_scheme:
+        return old_port != new_port
+    if old_scheme == "http" and new_scheme == "https":
+        return not (old_port == 80 and new_port == 443)
+    return True  # https -> http, or any other scheme change
+
+
 class _TimeoutSession(requests.Session):
     """A ``requests.Session`` that applies a default timeout to every request.
 
@@ -113,6 +149,22 @@ class _TimeoutSession(requests.Session):
         super().__init__()
         self._default_timeout = timeout
         self._max_retries = max(0, int(max_retries))
+
+    def rebuild_auth(self, prepared_request, response):  # type: ignore[override]
+        """Drop ``X-API-Key`` on a redirect that leaves the API origin (EO-23).
+
+        ``requests`` calls this for every redirect hop, including on streamed
+        bulk downloads and on HEAD with ``allow_redirects=True``, so this one
+        override covers every request the client makes. Once stripped, the key
+        stays off for the rest of the redirect chain, because each hop copies
+        the previous hop's headers.
+        """
+        super().rebuild_auth(prepared_request, response)
+        headers = prepared_request.headers
+        if _API_KEY_HEADER in headers and _should_strip_api_key(
+            response.request.url, prepared_request.url
+        ):
+            del headers[_API_KEY_HEADER]
 
     def _retry_delay(self, resp, attempt: int) -> Optional[float]:
         """Seconds to wait before retrying *resp*, or ``None`` to give up."""
@@ -368,7 +420,7 @@ class Client:
             _ver = "1.0.0"
         self._session.headers.update(
             {
-                "X-API-Key": self._key,
+                _API_KEY_HEADER: self._key,
                 "User-Agent": f"eolas-data/{_ver} (python; +https://eolas.nz)",
             }
         )
@@ -1811,8 +1863,8 @@ class Client:
     def _head_snapshot_version(self, url: str, params: Optional[dict] = None) -> str:
         """Issue a HEAD to ``url`` (following redirects) and return ``X-Snapshot-Version``.
 
-        The header is set by the eolas CDN/server on the canonical versioned
-        bulk URL.  If the header is absent (e.g. in tests against a stub
+        The header is set by the eolas server on the canonical bulk URL. The
+        URL itself does not change between snapshots; this header does.  If the header is absent (e.g. in tests against a stub
         server), we fall back to an empty string, which will never match a
         real sidecar snapshot_id, so the full GET always fires.
 
@@ -1857,11 +1909,13 @@ class Client:
         params: Optional[dict] = None,
         stream: bool = False,
     ) -> requests.Response:
-        """Issue a GET that may 302-redirect to a canonical CDN URL.
+        """Issue a GET that may 302-redirect to a canonical bulk URL.
 
         ``requests.Session`` follows redirects by default, which is exactly
         what we want: the bare ``/v1/bulk/{ns}/{table}`` URL redirects to the
-        canonical versioned URL, and the session fetches that transparently.
+        canonical ``?freshness=&format=`` URL, and the session fetches that
+        transparently. The session drops ``X-API-Key`` on any hop that leaves
+        the API origin (see ``_TimeoutSession.rebuild_auth``).
         We only need special handling for the bulk-specific HTTP status codes
         (402, 503) that ``_raise_for_status`` doesn't know about.
 
