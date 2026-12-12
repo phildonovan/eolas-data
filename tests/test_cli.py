@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import stat
 from pathlib import Path
 
@@ -21,6 +22,14 @@ from eolas_data.cli import app
 
 runner = CliRunner()
 BASE = "https://api.eolas.nz"
+
+# Rich bolds each dash separately when color is on (GitHub Actions), so the
+# bytes of "--ndjson" are not contiguous until the ANSI codes are removed.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    return " ".join(_ANSI.sub("", text).split())
 
 DATASET_LIST = [
     {"name": "nz_cpi",  "title": "NZ Consumer Price Index",  "source": "Stats NZ"},
@@ -168,11 +177,12 @@ def test_datasets_list_json_row_with_array_list_empty_and_nan(monkeypatch):
 def test_help_omits_stale_dataset_count_and_documents_json():
     root = runner.invoke(app, ["--help"])
     assert root.exit_code == 0
-    assert "1,400" not in root.stdout
-    assert "1400" not in root.stdout
+    root_text = _plain(root.stdout)
+    assert "1,400" not in root_text
+    assert "1400" not in root_text
     listed = runner.invoke(app, ["datasets", "list", "--help"])
     assert listed.exit_code == 0
-    listed_text = " ".join(listed.stdout.split())
+    listed_text = _plain(listed.stdout)
     assert "JSON array" in listed_text
     assert "--ndjson" in listed_text
     assert "--jsonl" in listed_text
@@ -183,8 +193,9 @@ def test_help_omits_stale_dataset_count_and_documents_json():
     info = runner.invoke(app, ["datasets", "info", "--help"])
     for result in (preview, schedule, info):
         assert result.exit_code == 0
-        assert "--json" in result.stdout
-        assert "--ndjson" in result.stdout
+        text = _plain(result.stdout)
+        assert "--json" in text
+        assert "--ndjson" in text
 
 
 @resp_lib.activate
