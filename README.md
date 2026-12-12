@@ -75,7 +75,9 @@ The keyring slot and config file are shared with the R `eolas` client — a key 
 
 `pip install eolas-data` includes the `eolas` CLI for browsing, fetching, and
 scheduling — useful for shell scripts, cron jobs, and AI-agent workflows. Rich
-tables by default; pass ``--json`` for newline-delimited JSON in scripts.
+tables by default. Pass ``--json`` for one JSON document — list commands emit a
+JSON array, so ``jq '.[].name'`` works. Pass ``--ndjson`` or ``--jsonl`` for
+newline-delimited JSON, one object per line.
 
 ```bash
 # one-time setup (OS keyring — recommended)
@@ -90,6 +92,7 @@ eolas health
 eolas datasets list --source "Stats NZ"
 eolas datasets list --search cpi          # table + CPI guidance note
 eolas datasets list --search cpi --json | jq '.[].name'
+eolas datasets list --ndjson                 # one JSON object per line
 eolas datasets info rbnz_m1_prices
 eolas datasets preview rbnz_m1_prices --limit 5
 

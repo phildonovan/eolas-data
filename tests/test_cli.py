@@ -96,15 +96,95 @@ def test_datasets_list_table_mode():
 
 
 @resp_lib.activate
-def test_datasets_list_json_mode_emits_ndjson():
+def test_datasets_list_json_mode_emits_array():
     resp_lib.add(resp_lib.GET, f"{BASE}/v1/datasets",
                  json={"datasets": DATASET_LIST}, status=200)
     result = runner.invoke(app, ["datasets", "list", "--json", "--api-key", "k"])
+    assert result.exit_code == 0
+    parsed = json.loads(result.stdout)
+    assert isinstance(parsed, list)
+    assert len(parsed) == len(DATASET_LIST)
+    assert {d["name"] for d in parsed} == {d["name"] for d in DATASET_LIST}
+
+
+@pytest.mark.parametrize("flag", ["--ndjson", "--jsonl"])
+@resp_lib.activate
+def test_datasets_list_ndjson_mode_emits_lines(flag):
+    resp_lib.add(resp_lib.GET, f"{BASE}/v1/datasets",
+                 json={"datasets": DATASET_LIST}, status=200)
+    result = runner.invoke(app, ["datasets", "list", flag, "--api-key", "k"])
     assert result.exit_code == 0
     lines = [l for l in result.stdout.splitlines() if l.strip()]
     assert len(lines) == len(DATASET_LIST)
     parsed = [json.loads(l) for l in lines]
     assert {d["name"] for d in parsed} == {d["name"] for d in DATASET_LIST}
+
+
+def test_datasets_list_json_and_ndjson_are_mutually_exclusive():
+    result = runner.invoke(
+        app, ["datasets", "list", "--json", "--ndjson", "--api-key", "k"]
+    )
+    assert result.exit_code == cli_module.EXIT_USAGE
+    assert "mutually exclusive" in result.stderr
+
+
+def test_datasets_list_json_row_with_array_list_empty_and_nan(monkeypatch):
+    """Regression: pd.isna() on a list or ndarray is an array, and using it
+    as a boolean raises 'the truth value of an empty array is ambiguous'."""
+    import numpy as np
+    import pandas as pd
+
+    df = pd.DataFrame({
+        "name": ["nz_demo"],
+        "source": ["Stats NZ"],
+        "title": ["Demo"],
+        "labels": [["north", "south"]],
+        "codes": [np.array([1, 2, 3])],
+        "empty": [np.array([])],
+        "empty_list": [[]],
+        "score": [np.nan],
+    })
+
+    class _Stub:
+        def list(self, source=None):
+            return df
+
+    monkeypatch.setattr(cli_module, "_client", lambda api_key=None: _Stub())
+    result = runner.invoke(app, ["datasets", "list", "--json", "--api-key", "k"])
+    assert result.exit_code == 0, result.output
+    parsed = json.loads(result.stdout)
+    assert parsed == [{
+        "name": "nz_demo",
+        "source": "Stats NZ",
+        "title": "Demo",
+        "labels": ["north", "south"],
+        "codes": [1, 2, 3],
+        "empty": [],
+        "empty_list": [],
+        "score": None,
+    }]
+
+
+def test_help_omits_stale_dataset_count_and_documents_json():
+    root = runner.invoke(app, ["--help"])
+    assert root.exit_code == 0
+    assert "1,400" not in root.stdout
+    assert "1400" not in root.stdout
+    listed = runner.invoke(app, ["datasets", "list", "--help"])
+    assert listed.exit_code == 0
+    listed_text = " ".join(listed.stdout.split())
+    assert "JSON array" in listed_text
+    assert "--ndjson" in listed_text
+    assert "--jsonl" in listed_text
+    assert "newline-delimited" in listed_text
+    assert "Force NDJSON" not in listed_text
+    preview = runner.invoke(app, ["datasets", "preview", "--help"])
+    schedule = runner.invoke(app, ["schedule", "list", "--help"])
+    info = runner.invoke(app, ["datasets", "info", "--help"])
+    for result in (preview, schedule, info):
+        assert result.exit_code == 0
+        assert "--json" in result.stdout
+        assert "--ndjson" in result.stdout
 
 
 @resp_lib.activate
@@ -114,7 +194,7 @@ def test_datasets_list_filters_by_source():
     result = runner.invoke(app, ["datasets", "list", "--source", "Stats NZ",
                                  "--json", "--api-key", "k"])
     assert result.exit_code == 0
-    items = [json.loads(l) for l in result.stdout.splitlines() if l.strip()]
+    items = json.loads(result.stdout)
     assert len(items) == 1
     assert items[0]["source"] == "Stats NZ"
 
@@ -126,7 +206,7 @@ def test_datasets_list_search_substring():
     result = runner.invoke(app, ["datasets", "list", "--search", "consumer",
                                  "--json", "--api-key", "k"])
     assert result.exit_code == 0
-    items = [json.loads(l) for l in result.stdout.splitlines() if l.strip()]
+    items = json.loads(result.stdout)
     assert {i["name"] for i in items} == {"nz_cpi"}
 
 
@@ -140,8 +220,20 @@ def test_datasets_info_json():
     resp_lib.add(resp_lib.GET, f"{BASE}/v1/datasets/nz_cpi", json=meta, status=200)
     result = runner.invoke(app, ["datasets", "info", "nz_cpi", "--json", "--api-key", "k"])
     assert result.exit_code == 0
-    parsed = json.loads(result.stdout.strip().splitlines()[-1])
+    parsed = json.loads(result.stdout)
+    assert isinstance(parsed, dict)
     assert parsed["name"] == "nz_cpi"
+
+
+@resp_lib.activate
+def test_datasets_info_ndjson_is_one_object():
+    """A single record is one JSON object for both --json and --ndjson."""
+    meta = {"name": "nz_cpi", "title": "NZ CPI", "source": "Stats NZ"}
+    resp_lib.add(resp_lib.GET, f"{BASE}/v1/datasets/nz_cpi", json=meta, status=200)
+    result = runner.invoke(app, ["datasets", "info", "nz_cpi", "--ndjson", "--api-key", "k"])
+    assert result.exit_code == 0
+    parsed = json.loads(result.stdout)
+    assert parsed == meta
 
 
 @resp_lib.activate
@@ -166,6 +258,37 @@ def test_rate_limit_returns_distinct_exit():
                  json={"detail": "limit reached"}, status=429)
     result = runner.invoke(app, ["datasets", "list", "--api-key", "k"])
     assert result.exit_code == cli_module.EXIT_RATE_LIMIT
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# datasets preview
+# ────────────────────────────────────────────────────────────────────────────
+
+@resp_lib.activate
+def test_datasets_preview_json_is_array():
+    resp_lib.add(resp_lib.GET, f"{BASE}/v1/datasets/nz_cpi/preview",
+                 json={"rows": RECORDS}, status=200)
+    result = runner.invoke(
+        app, ["datasets", "preview", "nz_cpi", "--json", "--api-key", "k"]
+    )
+    assert result.exit_code == 0
+    parsed = json.loads(result.stdout)
+    assert isinstance(parsed, list)
+    assert len(parsed) == len(RECORDS)
+    assert parsed[0]["value"] == 100.0
+
+
+@resp_lib.activate
+def test_datasets_preview_ndjson_is_lines():
+    resp_lib.add(resp_lib.GET, f"{BASE}/v1/datasets/nz_cpi/preview",
+                 json={"rows": RECORDS}, status=200)
+    result = runner.invoke(
+        app, ["datasets", "preview", "nz_cpi", "--ndjson", "--api-key", "k"]
+    )
+    assert result.exit_code == 0
+    lines = [l for l in result.stdout.splitlines() if l.strip()]
+    assert len(lines) == len(RECORDS)
+    assert json.loads(lines[0])["period"] == "2023Q1"
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -353,21 +476,26 @@ def test_schedule_remove_not_found_returns_distinct_exit(monkeypatch):
 
 
 def test_schedule_list_empty_human_mode(monkeypatch):
-    """In human (TTY) mode an empty list shows a friendly message."""
+    """Without --json, an empty list shows a friendly message."""
     monkeypatch.setattr("eolas_data.schedule.list_entries", lambda: [])
-    monkeypatch.setattr(cli_module, "_machine_mode", lambda *_: False)
     result = runner.invoke(app, ["schedule", "list"])
     assert result.exit_code == 0
     assert "no eolas schedules" in result.output
 
 
-def test_schedule_list_empty_machine_mode_emits_nothing(monkeypatch):
-    """In machine (piped / --json) mode an empty list emits zero NDJSON lines.
-    This is the correct streaming contract — no records, no output."""
+def test_schedule_list_empty_json_emits_empty_array(monkeypatch):
     monkeypatch.setattr("eolas_data.schedule.list_entries", lambda: [])
     result = runner.invoke(app, ["schedule", "list", "--json"])
     assert result.exit_code == 0
-    assert result.output.strip() == ""
+    assert json.loads(result.stdout) == []
+
+
+def test_schedule_list_empty_ndjson_emits_nothing(monkeypatch):
+    """NDJSON of an empty list is zero lines — no records, no output."""
+    monkeypatch.setattr("eolas_data.schedule.list_entries", lambda: [])
+    result = runner.invoke(app, ["schedule", "list", "--ndjson"])
+    assert result.exit_code == 0
+    assert result.stdout.strip() == ""
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -523,6 +651,19 @@ def test_schedule_list_json_output(monkeypatch):
         ScheduleEntry(name="bar", schedule="0 7 * * 1", command="eolas get bar --out b.csv"),
     ])
     result = runner.invoke(app, ["schedule", "list", "--json"])
+    assert result.exit_code == 0
+    parsed = json.loads(result.stdout)
+    assert isinstance(parsed, list)
+    assert {p["name"] for p in parsed} == {"foo", "bar"}
+
+
+def test_schedule_list_ndjson_output(monkeypatch):
+    from eolas_data.schedule import ScheduleEntry
+    monkeypatch.setattr("eolas_data.schedule.list_entries", lambda: [
+        ScheduleEntry(name="foo", schedule="0 6 * * *", command="eolas get foo --out o.csv"),
+        ScheduleEntry(name="bar", schedule="0 7 * * 1", command="eolas get bar --out b.csv"),
+    ])
+    result = runner.invoke(app, ["schedule", "list", "--jsonl"])
     assert result.exit_code == 0
     lines = [l for l in result.stdout.splitlines() if l.strip()]
     assert len(lines) == 2
