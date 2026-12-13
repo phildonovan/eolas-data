@@ -3,6 +3,29 @@
 All notable changes to `eolas-data` are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- `eolas datasets list --json` and `eolas datasets preview --json` no longer
+  crash with `ValueError: The truth value of an empty array is ambiguous`
+  when a row contains a list, a NumPy array, or an empty array. `pd.isna()`
+  on those values returns an array, and the CLI used that array as a
+  boolean. Scalar NaN, NA, and NaT still become JSON `null`.
+
+### Changed
+
+- **Behaviour change.** `--json` on list commands (`datasets list`,
+  `datasets preview`, `schedule list`) now prints one JSON array instead of
+  newline-delimited JSON. This matches
+  `eolas datasets list --json | jq '.[].name'`. Scripts that parsed `--json`
+  as NDJSON should pass `--ndjson` or `--jsonl`. An empty list is `[]` with
+  `--json`, and no stdout with `--ndjson`. `datasets info` and `integrate`
+  already printed one JSON object; `--json` and `--ndjson` both still do.
+  `eolas get --format json` was already a JSON array and is unchanged.
+- CLI help no longer hard-codes a dataset count (`1,400+`). The catalogue
+  changes, so the help text describes it without a number.
+
 ## 1.15.1
 
 ### Security

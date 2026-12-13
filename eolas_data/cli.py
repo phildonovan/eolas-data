@@ -2,8 +2,9 @@
 
 Designed for two audiences:
 - Humans typing in a terminal: rich tables, sensible defaults, --help everywhere.
-- Shell scripts and AI agents: pass ``--json`` for NDJSON, distinct exit codes
-  per error class, stable output schemas.
+- Shell scripts and AI agents: pass ``--json`` for one JSON document (a JSON
+  array for lists) or ``--ndjson`` / ``--jsonl`` for one object per line.
+  Distinct exit codes per error class, stable output schemas.
 
 The CLI is a thin layer over the existing `eolas_data.Client`. All HTTP, retry,
 auth, and error-mapping behaviour stays in the Python client — the CLI only
@@ -65,7 +66,7 @@ EXIT_USAGE = 64  # convention from sysexits.h
 app = typer.Typer(
     name="eolas",
     help=(
-        "CLI for the eolas.nz data API. Browse and fetch 1,400+ "
+        "CLI for the eolas.nz data API. Browse and fetch "
         "official NZ data & geospatial datasets, plus OECD data for "
         "international comparisons. Pipes cleanly into jq, csvkit, etc."
     ),
@@ -129,16 +130,56 @@ def _client(api_key: Optional[str] = None) -> Client:
 # ────────────────────────────────────────────────────────────────────────────
 
 
-def _machine_mode(json_flag: bool) -> bool:
-    """True when output should be machine-readable (NDJSON / CSV)."""
-    return json_flag
+def _json_option():
+    """``--json``: one JSON document. List commands emit a JSON array."""
+    return typer.Option(
+        False,
+        "--json",
+        help="Emit one JSON document (a JSON array for lists).",
+    )
+
+
+def _ndjson_option():
+    """``--ndjson`` / ``--jsonl``: one JSON object per line."""
+    return typer.Option(
+        False,
+        "--ndjson",
+        "--jsonl",
+        help="Emit newline-delimited JSON (one object per line).",
+    )
+
+
+def _output_mode(json_out: bool, ndjson_out: bool) -> Optional[str]:
+    """``json``, ``ndjson``, or None for a human table.
+
+    The two flags cannot be combined.
+    """
+    if json_out and ndjson_out:
+        _bail("--json and --ndjson/--jsonl are mutually exclusive", EXIT_USAGE)
+    if ndjson_out:
+        return "ndjson"
+    if json_out:
+        return "json"
+    return None
+
+
+def _dump_json(value) -> None:
+    sys.stdout.write(json.dumps(value, default=str, ensure_ascii=False))
+    sys.stdout.write("\n")
 
 
 def _emit_ndjson(records) -> None:
     """Write one JSON object per line to stdout (no rich formatting)."""
     for r in records:
-        sys.stdout.write(json.dumps(r, default=str, ensure_ascii=False))
-        sys.stdout.write("\n")
+        _dump_json(r)
+
+
+def _emit_records(records, mode: str) -> None:
+    """Emit a sequence of records as a JSON array or as NDJSON."""
+    if mode == "ndjson":
+        _emit_ndjson(records)
+        return
+    _dump_json(list(records))
 
 
 def _preview_display_frame(df, *, limit: int, max_cols: int = 8):
@@ -173,14 +214,49 @@ def _preview_display_frame(df, *, limit: int, max_cols: int = 8):
     return out[picked], note
 
 
+def _json_cell(value):
+    """Make one DataFrame cell JSON-friendly.
+
+    Scalar NaN / NA / NaT / None become ``None``. Lists and NumPy arrays stay
+    lists (including empty ones). ``pd.isna`` on a list or array returns an
+    array, and using that array as a boolean raises ``ValueError: The truth
+    value of an empty array is ambiguous``.
+    """
+    import math
+
+    import numpy as np
+    import pandas as pd
+    from pandas.api.types import is_list_like
+
+    # Dicts are iterable, so pandas' is_list_like() is true for them. Handle
+    # them first or the values would be dropped. Strings are list-like on
+    # older pandas; keep those as scalars too.
+    if isinstance(value, dict):
+        return {str(key): _json_cell(item) for key, item in value.items()}
+    if isinstance(value, (str, bytes, bytearray)):
+        return value
+    if isinstance(value, np.ndarray):
+        return [_json_cell(item) for item in value.tolist()]
+    if is_list_like(value):
+        return [_json_cell(item) for item in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    try:
+        missing = pd.isna(value)
+    except (TypeError, ValueError):
+        return value
+    # Only a scalar bool is a missing-value check. An array here means the
+    # value was array-like and must not be used in a boolean context.
+    if isinstance(missing, (bool, np.bool_)):
+        return None if bool(missing) else value
+    return value
+
+
 def _row_to_dict(row) -> dict:
     """Convert a pandas Series row to a JSON-friendly dict (handles NaN)."""
-    try:
-        import pandas as pd
-
-        return {k: (None if pd.isna(v) else v) for k, v in row.items()}
-    except ImportError:
-        return dict(row.items())
+    return {k: _json_cell(v) for k, v in row.items()}
 
 
 def _exit_for(e: EolasError) -> int:
@@ -242,12 +318,14 @@ def datasets_list(
     search: Optional[str] = typer.Option(
         None, "--search", help="Substring match against name or title."
     ),
-    json_out: bool = typer.Option(False, "--json", help="Force NDJSON output."),
+    json_out: bool = _json_option(),
+    ndjson_out: bool = _ndjson_option(),
     api_key: Optional[str] = typer.Option(
         None, "--api-key", envvar=None, help="Override resolved API key."
     ),
 ) -> None:
     """List datasets, optionally filtered by source or search term."""
+    mode = _output_mode(json_out, ndjson_out)
     try:
         df = _client(api_key).list(source=source)
     except EolasError as e:
@@ -258,11 +336,11 @@ def datasets_list(
 
         df = filter_datasets(df, search, source=None)
         note = maybe_cpi_guidance(search)
-        if note and not _machine_mode(json_out):
+        if note and mode is None:
             Console(stderr=True).print(f"[dim]{note}[/dim]")
 
-    if _machine_mode(json_out):
-        _emit_ndjson(_row_to_dict(row) for _, row in df.iterrows())
+    if mode is not None:
+        _emit_records((_row_to_dict(row) for _, row in df.iterrows()), mode)
         return
 
     console = Console()
@@ -293,18 +371,20 @@ def datasets_list(
 @datasets_app.command("info")
 def datasets_info(
     name: str,
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = _json_option(),
+    ndjson_out: bool = _ndjson_option(),
     api_key: Optional[str] = typer.Option(None, "--api-key"),
 ) -> None:
     """Show metadata for a single dataset."""
+    mode = _output_mode(json_out, ndjson_out)
     try:
         meta = _client(api_key).info(name)
     except EolasError as e:
         _bail(str(e), _exit_for(e))
 
-    if _machine_mode(json_out):
-        sys.stdout.write(json.dumps(meta, default=str, ensure_ascii=False))
-        sys.stdout.write("\n")
+    # One record: --json and --ndjson are the same single JSON object.
+    if mode is not None:
+        _dump_json(meta)
         return
 
     table = Table(title=name, show_header=False, expand=False)
@@ -323,7 +403,8 @@ def datasets_preview(
     limit: int = typer.Option(
         10, "--limit", "-n", min=1, max=10, help="Rows to preview (max 10)."
     ),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = _json_option(),
+    ndjson_out: bool = _ndjson_option(),
     api_key: Optional[str] = typer.Option(None, "--api-key"),
 ) -> None:
     """Preview up to 10 sample rows of a dataset.
@@ -331,13 +412,14 @@ def datasets_preview(
     Uses the unauthenticated ``/preview`` endpoint: no rate-limit cost and no
     live-data query. For real data use ``eolas get``.
     """
+    mode = _output_mode(json_out, ndjson_out)
     try:
         df = _client(api_key).preview(name, limit=limit)
     except EolasError as e:
         _bail(str(e), _exit_for(e))
 
-    if _machine_mode(json_out):
-        _emit_ndjson(_row_to_dict(row) for _, row in df.iterrows())
+    if mode is not None:
+        _emit_records((_row_to_dict(row) for _, row in df.iterrows()), mode)
         return
 
     df, col_note = _preview_display_frame(df, limit=limit)
@@ -1301,18 +1383,23 @@ def schedule_add(
 
 @schedule_app.command("list")
 def schedule_list(
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = _json_option(),
+    ndjson_out: bool = _ndjson_option(),
 ) -> None:
     """List all eolas-managed scheduled tasks."""
+    mode = _output_mode(json_out, ndjson_out)
     try:
         entries = _schedule.list_entries()
     except RuntimeError as e:
         _bail(str(e), EXIT_GENERIC)
 
-    if _machine_mode(json_out):
-        _emit_ndjson(
-            {"name": e.name, "schedule": e.schedule, "command": e.command}
-            for e in entries
+    if mode is not None:
+        _emit_records(
+            (
+                {"name": e.name, "schedule": e.schedule, "command": e.command}
+                for e in entries
+            ),
+            mode,
         )
         return
 
@@ -1355,8 +1442,13 @@ def _run_integration(
     force: bool,
     api_key: Optional[str],
     json_out: bool,
+    ndjson_out: bool,
 ) -> None:
-    """Shared implementation for all `eolas integrate <platform>` commands."""
+    """Shared implementation for all `eolas integrate <platform>` commands.
+
+    ``--json`` and ``--ndjson`` both print one summary object (not a list).
+    """
+    mode = _output_mode(json_out, ndjson_out)
     ds_list = [d.strip() for d in datasets.split(",") if d.strip()]
     if not ds_list:
         _bail("--datasets cannot be empty", EXIT_USAGE)
@@ -1391,19 +1483,15 @@ def _run_integration(
         target.write_text(content)
         written.append(target)
 
-    if _machine_mode(json_out):
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "platform": platform,
-                    "output_dir": str(out_dir),
-                    "written": [str(p) for p in written],
-                    "skipped": [str(p) for p in skipped],
-                },
-                default=str,
-            )
+    if mode is not None:
+        _dump_json(
+            {
+                "platform": platform,
+                "output_dir": str(out_dir),
+                "written": [str(p) for p in written],
+                "skipped": [str(p) for p in skipped],
+            }
         )
-        sys.stdout.write("\n")
         return
 
     Console().print(f"[green]✓[/green] wrote {len(written)} file(s) to {out_dir}")
@@ -1439,7 +1527,8 @@ def integrate_meltano(
     force: bool = typer.Option(
         False, "--force", "-f", help="Overwrite existing files in the output directory."
     ),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = _json_option(),
+    ndjson_out: bool = _ndjson_option(),
     api_key: Optional[str] = typer.Option(None, "--api-key"),
 ) -> None:
     """[verified] Generate a Meltano project (uses `tap-rest-api-msdk`) for the chosen datasets."""
@@ -1450,6 +1539,7 @@ def integrate_meltano(
         force,
         api_key,
         json_out,
+        ndjson_out,
     )
 
 
@@ -1460,7 +1550,8 @@ def integrate_fivetran(
         None, "--output", "-o", help="Default: ./eolas-fivetran/"
     ),
     force: bool = typer.Option(False, "--force", "-f"),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = _json_option(),
+    ndjson_out: bool = _ndjson_option(),
     api_key: Optional[str] = typer.Option(None, "--api-key"),
 ) -> None:
     """[experimental] Generate a Fivetran Connector Builder YAML for the chosen datasets.
@@ -1477,8 +1568,9 @@ def integrate_fivetran(
         force,
         api_key,
         json_out,
+        ndjson_out,
     )
-    if not _machine_mode(json_out):
+    if not json_out and not ndjson_out:
         err_console.print(
             "[yellow]experimental:[/yellow] Fivetran output is structure-verified "
             "but not yet end-to-end tested against a real account."
@@ -1492,7 +1584,8 @@ def integrate_adf(
         None, "--output", "-o", help="Default: ./eolas-adf/"
     ),
     force: bool = typer.Option(False, "--force", "-f"),
-    json_out: bool = typer.Option(False, "--json"),
+    json_out: bool = _json_option(),
+    ndjson_out: bool = _ndjson_option(),
     api_key: Optional[str] = typer.Option(None, "--api-key"),
 ) -> None:
     """[experimental] Generate Azure Data Factory linked-service / dataset / pipeline JSON.
@@ -1509,8 +1602,9 @@ def integrate_adf(
         force,
         api_key,
         json_out,
+        ndjson_out,
     )
-    if not _machine_mode(json_out):
+    if not json_out and not ndjson_out:
         err_console.print(
             "[yellow]experimental:[/yellow] Azure Data Factory output is "
             "structure-verified but not yet end-to-end tested against a real subscription."
