@@ -3,6 +3,15 @@
 All notable changes to `eolas-data` are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## 1.16.1
+
+### Catalogue
+
+- Refreshed the dataset-name snapshot from 1,942 to 2,225 datasets
+  (19 December 2026). 283 datasets were added and none removed, which clears
+  the catalog drift reported in #28. 1.16.0 did not reach PyPI because the
+  publish workflow's snapshot check failed on that drift.
+
 ## 1.16.0
 
 A minor release because `--json` on list commands changed its output format
