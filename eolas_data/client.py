@@ -2051,18 +2051,16 @@ class Client:
         return self._get_source(name, "Immigration NZ", **kwargs)
 
     def geonet(self, name, **kwargs) -> Dataset:
-        """Fetch a GeoNet dataset (NZ earthquakes, volcanic alert levels, strong-motion sensors).
+        """Fetch a GeoNet dataset (withdrawn from the catalogue).
 
-        Examples::
+        On 4 October 2026 (2026-10-04) eolas stopped serving the three GeoNet
+        tables (``geonet_quakes_recent``, ``geonet_volcanic_alert_levels``,
+        ``geonet_strong_motion_sensors``). They were a rolling status feed.
+        This method is kept for backward compatibility, but no GeoNet datasets
+        are currently in the catalogue, so calls no longer return data.
 
-            client.geonet("geonet_quakes_recent")              # rolling ~100 recent MMI>=3 quakes
-            client.geonet("geonet_volcanic_alert_levels")      # 12 monitored NZ volcanoes
-            client.geonet("geonet_strong_motion_sensors")      # 25 strong-motion stations
-
-        Notes:
-            Refreshed every 6 hours from api.geonet.org.nz. Earthquake catalogue is a
-            rolling window of recent events, not a historical archive. CC-BY 3.0 NZ
-            (Earth Sciences New Zealand, formerly GNS Science).
+        GeoNet publishes the live data itself: live API
+        https://api.geonet.org.nz, quake search https://www.geonet.org.nz/quakes.
         """
         return self._get_source(name, "GeoNet", **kwargs)
 
