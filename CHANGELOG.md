@@ -3,7 +3,10 @@
 All notable changes to `eolas-data` are recorded here. This project follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.16.0
+
+A minor release because `--json` on list commands changed its output format
+(see Changed).
 
 ### Fixed
 
@@ -25,6 +28,17 @@ All notable changes to `eolas-data` are recorded here. This project follows
   `eolas get --format json` was already a JSON array and is unchanged.
 - CLI help no longer hard-codes a dataset count (`1,400+`). The catalogue
   changes, so the help text describes it without a number.
+
+### Documentation
+
+- `Client.geonet()` now says that eolas withdrew the GeoNet datasets from the
+  catalogue on 4 October 2026, matching the R client and docs.eolas.nz. The
+  method is unchanged and kept for backward compatibility.
+
+### Catalogue
+
+- Refreshed the dataset-name snapshot from 1,539 to 1,942 datasets
+  (9 December 2026). 403 datasets were added and none removed (#26).
 
 ## 1.15.1
 
